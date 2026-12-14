@@ -72,7 +72,7 @@
     <button id="fsBtn">Pełny ekran (F)</button>
     <button id="hideBtn">Ukryj panel (H)</button>
   </div>
-  <p class="keys">Na telefonie: <b>Wyśrodkuj</b>, celując w środek obrazu. Nacisk: spust na ekranie telefonu albo klawisze <b>0–9</b> z płytki lub klawiatury.</p>
+  <p class="keys">Na telefonie: <b>Kalibruj 4 rogi</b> (najlepiej) albo <b>Wyśrodkuj</b>, celując w środek obrazu. Nacisk: spust na ekranie telefonu albo klawisze <b>0–9</b> z płytki lub klawiatury.</p>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -84,6 +84,8 @@ const wall = $('wall'), wctx = wall.getContext('2d');
 const ov = $('ov'), octx = ov.getContext('2d');
 const COLORS = ['#ff3b30', '#ffd60a', '#32d2ff', '#34c759', '#bf5af2', '#ff9500', '#0a84ff', '#ffffff'];
 const DEAD = 0.12; // martwa strefa nacisku (jak zawór w prawdziwej puszce)
+const CAL_T = [[0.08, 0.08], [0.92, 0.08], [0.92, 0.92], [0.08, 0.92]];
+const CAL_N = ['lewy górny', 'prawy górny', 'prawy dolny', 'lewy dolny'];
 
 const st = { bg: '#000000', undo: [], drips: [], cans: new Map(), lastT: performance.now(), mouse: null, canCount: 0, phoneCount: 0 };
 
@@ -180,6 +182,7 @@ function newCan(id, label) {
     id, label, color: COLORS[st.canCount % COLORS.length], size: 1,
     tx: null, ty: null, x: null, y: null, pRaw: 0, q: 0, prevQ: 0, prevQT: 0,
     last: null, spraying: false, dwellAnchor: null, dwellT: 0, seen: 0, conn: null,
+    u: 0, v: 0, range: 20, hist: [], H: null, off: { x: 0, y: 0 }, cal: null,
   };
   st.canCount++; st.cans.set(id, c); renderCans(); return c;
 }
@@ -190,23 +193,83 @@ function renderCans() {
   box.innerHTML = '';
   list.forEach(c => {
     const d = document.createElement('div'); d.className = 'can';
-    d.innerHTML = `<span class="dot" style="background:${c.color}"></span><span>${c.label}</span><span class="bar"><i id="bar-${c.id}"></i></span>`;
+    d.innerHTML = `<span class="dot" style="background:${c.color}"></span><span>${c.label}${c.H ? ' ✓' : ''}</span><span class="bar"><i id="bar-${c.id}"></i></span>`;
     box.appendChild(d);
   });
+}
+
+function solveH(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  for (let c = 0; c < 8; c++) {
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+    if (Math.abs(A[c][c]) < 1e-12) return null;
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k];
+      b[r] -= f * b[c];
+    }
+  }
+  return b.map((v, i) => v / A[i][i]);
+}
+function applyH(h, x, y) {
+  const w = h[6] * x + h[7] * y + 1;
+  return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w];
+}
+function mapUV(c, u, v) {
+  if (c.H) { const [X, Y] = applyH(c.H, u, v); return { X, Y }; }
+  const R = (c.range || 20) * Math.PI / 180, RV = Math.atan(Math.tan(R) * 9 / 16);
+  return { X: 0.5 + 0.5 * u / Math.tan(R), Y: 0.5 - 0.5 * v / Math.tan(RV) };
+}
+function avgHist(c) {
+  if (!c.hist.length) return null;
+  let su = 0, sv = 0; c.hist.forEach(([u, v]) => { su += u; sv += v; });
+  return [su / c.hist.length, sv / c.hist.length];
+}
+function sendTo(c, m) { try { if (c.conn && c.conn.open) c.conn.send(m); } catch (e) {} }
+function calStep(c) {
+  const i = c.cal.pts.length;
+  sendTo(c, { t: 'cal-step', i, n: 4, name: CAL_N[i] });
+  status(`${c.label}: kalibracja, punkt ${i + 1}/4 (${CAL_N[i]} róg).`);
 }
 
 function onData(c, d) {
   if (!d || typeof d !== 'object') return;
   c.seen = performance.now();
   if (d.t === 's') {
-    const ax = Math.max(-1.3, Math.min(1.3, +d.x || 0)), ay = Math.max(-1.3, Math.min(1.3, +d.y || 0));
-    c.tx = (0.5 + ax * 0.5) * wall.width; c.ty = (0.5 + ay * 0.5) * wall.height;
+    const u = +d.u, v = +d.v;
+    if (!isFinite(u) || !isFinite(v)) return;
+    c.u = u; c.v = v; c.range = +d.r || 20;
+    c.hist.push([u, v]); if (c.hist.length > 10) c.hist.shift();
+    const m = mapUV(c, u, v);
+    const X = Math.max(-0.15, Math.min(1.15, m.X + c.off.x)), Y = Math.max(-0.15, Math.min(1.15, m.Y + c.off.y));
+    c.tx = X * wall.width; c.ty = Y * wall.height;
     c.pRaw = Math.max(0, Math.min(1, +d.p || 0));
   } else if (d.t === 'color' && /^#[0-9a-f]{6}$/i.test(d.v)) { c.color = d.v; renderCans(); }
   else if (d.t === 'size') c.size = Math.max(0.3, Math.min(3, +d.v || 1));
   else if (d.t === 'undo') undo();
   else if (d.t === 'clear') clearWall();
   else if (d.t === 'shake') rattle();
+  else if (d.t === 'nudge') {
+    const a = avgHist(c); if (!a) return;
+    const m = mapUV(c, a[0], a[1]); c.off = { x: 0.5 - m.X, y: 0.5 - m.Y };
+  } else if (d.t === 'cal-start') {
+    c.cal = { pts: [] }; c.H = null; c.off = { x: 0, y: 0 }; renderCans(); calStep(c);
+  } else if (d.t === 'cal-pt' && c.cal) {
+    const a = avgHist(c); if (!a) return;
+    c.cal.pts.push(a);
+    if (c.cal.pts.length < 4) { calStep(c); return; }
+    const H = solveH(c.cal.pts, CAL_T); c.cal = null;
+    if (!H) { sendTo(c, { t: 'cal-fail' }); status(`${c.label}: kalibracja nieudana, spróbuj ponownie.`); return; }
+    c.H = H; renderCans(); sendTo(c, { t: 'cal-done' }); status(`${c.label} skalibrowana. Maluj!`);
+  } else if (d.t === 'cal-cancel') { c.cal = null; status(`${c.label}: kalibracja przerwana.`); }
 }
 
 /* ---------- painting ---------- */
@@ -251,6 +314,7 @@ function updateDrips(dt) {
 
 function stepCan(c, now, dt) {
   const fresh = now - c.seen < 400;
+  if (c.cal) { c.spraying = false; c.last = null; c.q = 0; c.x = null; return 0; }
   if (c.tx == null || !fresh) { c.spraying = false; c.last = null; c.q = 0; return 0; }
   const s = +$('smooth').value / 100;
   if (c.x == null) { c.x = c.tx; c.y = c.ty; }
@@ -290,10 +354,22 @@ function stepCan(c, now, dt) {
 
 function drawOverlay() {
   octx.clearRect(0, 0, ov.width, ov.height);
-  if (!$('cursor').checked) return;
   const now = performance.now();
   st.cans.forEach(c => {
-    if (c.x == null || now - c.seen > 400 || c.id === 'mysz') return;
+    if (c.cal) {
+      const t = CAL_T[c.cal.pts.length], x = t[0] * ov.width, y = t[1] * ov.height;
+      octx.strokeStyle = c.color; octx.lineWidth = 3;
+      octx.beginPath(); octx.moveTo(x - 34, y); octx.lineTo(x + 34, y); octx.moveTo(x, y - 34); octx.lineTo(x, y + 34); octx.stroke();
+      octx.beginPath(); octx.arc(x, y, 16, 0, Math.PI * 2); octx.stroke();
+      octx.fillStyle = c.color; octx.font = '20px system-ui';
+      octx.textAlign = t[0] < 0.5 ? 'left' : 'right';
+      octx.fillText(`${c.label}: wyceluj tutaj i stuknij „Zapisz punkt” (${c.cal.pts.length + 1}/4)`, t[0] < 0.5 ? x + 26 : x - 26, t[1] < 0.5 ? y + 52 : y - 40);
+      octx.textAlign = 'left';
+    }
+  });
+  if (!$('cursor').checked) return;
+  st.cans.forEach(c => {
+    if (c.cal || c.x == null || now - c.seen > 400 || c.id === 'mysz') return;
     octx.strokeStyle = rgba(c.color, 0.7); octx.lineWidth = 1.5;
     const r = +$('nozzle').value * c.size * 0.6;
     octx.beginPath(); octx.arc(c.x, c.y, Math.max(6, r), 0, Math.PI * 2); octx.stroke();

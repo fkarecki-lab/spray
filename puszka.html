@@ -36,6 +36,9 @@
   label.rng { flex: 1; font-size: 13px; color: #aaa; display: flex; align-items: center; gap: 8px; }
   label.rng input { flex: 1; }
   .hint { font-size: 12px; color: #888; }
+  #calBox { display: none; flex-direction: column; gap: 10px; background: #2a2410; border: 1px solid #ffd60a; border-radius: 14px; padding: 12px; }
+  #calTxt { font-size: 15px; color: #ffd60a; }
+  #calPt { padding: 20px; font-size: 18px; }
 </style>
 </head>
 <body>
@@ -45,7 +48,8 @@
   <button id="startBtn" class="primary">Start: zezwól na czujniki ruchu</button>
 
   <div id="main">
-    <button id="centerBtn" class="primary">Wyśrodkuj (wyceluj w środek obrazu)</button>
+    <div class="row"><button id="centerBtn" class="primary">Wyśrodkuj</button><button id="calBtn">Kalibruj 4 rogi</button></div>
+    <div id="calBox"><div id="calTxt"></div><div class="row"><button id="calPt" class="primary">Zapisz punkt</button><button id="calCancel">Anuluj</button></div></div>
     <div id="pad">
       <div id="fill"></div>
       <div id="padLabel"><b>SPUST</b>przytrzymaj kciukiem<br>wyżej = mocniej<div id="pval">nacisk 0%</div></div>
@@ -58,7 +62,7 @@
       <button id="undoBtn">Cofnij</button><button id="clearBtn">Wyczyść</button>
     </div>
     <div class="row"><label class="rng">Zasięg <input type="range" id="range" min="8" max="45" value="20"><span id="rangeV">20°</span></label></div>
-    <div class="hint">Klawisze 0–9 z podłączonej płytki lub klawiatury ustawiają siłę nacisku (0 = puszczone, 9 = do końca). „Zasięg” to kąt obrotu od środka do krawędzi obrazu.</div>
+    <div class="hint">Klawisze 0–9 z podłączonej płytki lub klawiatury ustawiają siłę nacisku (0 = puszczone, 9 = do końca). „Zasięg” to kąt obrotu od środka do krawędzi obrazu i działa tylko bez kalibracji. „Kalibruj 4 rogi” dopasowuje ruch dokładnie do obrazu z miejsca, w którym stoisz.</div>
   </div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -85,16 +89,17 @@ function headElev(o) {
   return { h: Math.atan2(f.x, f.y), e: Math.asin(Math.max(-1, Math.min(1, f.z))) };
 }
 function wrap(x) { while (x > Math.PI) x -= 2 * Math.PI; while (x < -Math.PI) x += 2 * Math.PI; return x; }
-function aim() {
+// Kierunek celowania jako współrzędne "rzutu" (u, v) względem pozycji odniesienia.
+// Dzięki temu kalibracja 4 punktów jest dokładna (zwykłe przekształcenie perspektywiczne).
+function rawUV() {
   if (!st.ori) return null;
-  const he = headElev(st.ori);
-  if (!st.ref) st.ref = he;
-  const R = +$('range').value * Math.PI / 180;
-  const RV = Math.atan(Math.tan(R) * 9 / 16);
-  const clampA = (v) => Math.max(-1.3, Math.min(1.3, v));
-  const dh = Math.max(-1.3, Math.min(1.3, wrap(he.h - st.ref.h)));
-  const de = Math.max(-1.3, Math.min(1.3, he.e - st.ref.e));
-  return { x: clampA(Math.tan(dh) / Math.tan(R)), y: clampA(-Math.tan(de) / Math.tan(RV)) };
+  if (!st.ref) st.ref = headElev(st.ori);
+  const f = forward(st.ori);
+  const ch = Math.cos(st.ref.h), sh = Math.sin(st.ref.h), ce = Math.cos(st.ref.e), se = Math.sin(st.ref.e);
+  const x1 = f.x * ch - f.y * sh, y1 = f.x * sh + f.y * ch, z1 = f.z;
+  const y2 = y1 * ce + z1 * se, z2 = -y1 * se + z1 * ce;
+  if (y2 < 0.08) return null; // telefon skierowany prawie do tyłu
+  return { u: x1 / y2, v: z2 / y2 };
 }
 
 /* ---------- start: permissions ---------- */
@@ -191,7 +196,27 @@ $('sizeUp').onclick = () => setSize(st.size * 1.2);
 $('sizeDn').onclick = () => setSize(st.size / 1.2);
 $('undoBtn').onclick = () => send({ t: 'undo' });
 $('clearBtn').onclick = () => { if (confirm('Wyczyścić całą ścianę?')) send({ t: 'clear' }); };
-$('centerBtn').onclick = () => { if (st.ori) { st.ref = headElev(st.ori); status(st.conn && st.conn.open ? 'Połączono. Wyśrodkowano.' : 'Wyśrodkowano.', st.conn && st.conn.open); } };
+$('centerBtn').onclick = () => {
+  if (st.calibrated) { send({ t: 'nudge' }); status('Poprawiono środek (kalibracja zostaje).', true); return; }
+  if (st.ori) { st.ref = headElev(st.ori); status(st.conn && st.conn.open ? 'Połączono. Wyśrodkowano.' : 'Wyśrodkowano.', st.conn && st.conn.open); }
+};
+function showCal(t) { $('calTxt').textContent = t; $('calBox').style.display = 'flex'; st.calMode = true; }
+function hideCal() { $('calBox').style.display = 'none'; st.calMode = false; }
+$('calBtn').onclick = () => {
+  if (!(st.conn && st.conn.open)) { status('Najpierw połącz się z ekranem.'); return; }
+  if (!st.ori) { status('Najpierw stuknij Start i zezwól na czujniki.'); return; }
+  st.calibrated = false; send({ t: 'cal-start' }); showCal('Kalibracja: czekam na ekran…');
+};
+$('calPt').onclick = () => send({ t: 'cal-pt' });
+$('calCancel').onclick = () => { send({ t: 'cal-cancel' }); hideCal(); };
+function onScreenMsg(d) {
+  if (!d) return;
+  if (d.t === 'hello' && d.color) { st.color = d.color; buildSwatches(); }
+  else if (d.t === 'cal-step') showCal(`Punkt ${d.i + 1}/4: wyceluj w krzyżyk (${d.name} róg), trzymaj nieruchomo i naciśnij spust (albo „Zapisz punkt”).`);
+  else if (d.t === 'cal-done') { hideCal(); st.calibrated = true; status('Skalibrowano! „Wyśrodkuj” tylko poprawia przesunięcie.', true); }
+  else if (d.t === 'cal-fail') { hideCal(); status('Kalibracja nieudana: punkty za blisko siebie. Spróbuj jeszcze raz, celując dokładnie w rogi.', true); }
+  else if (d.t === 'cal-cancel') hideCal();
+}
 $('range').oninput = () => { $('rangeV').textContent = $('range').value + '°'; };
 
 /* ---------- connection ---------- */
@@ -236,11 +261,11 @@ function openConn() {
     clearTimeout(retry); retry = setTimeout(openConn, 2000);
   };
   c.on('open', () => {
-    st.pending = false;
+    st.pending = false; st.calibrated = false; hideCal();
     status('Połączono. Wyceluj w środek obrazu i stuknij „Wyśrodkuj”.', true);
     send({ t: 'color', v: st.color }); send({ t: 'size', v: st.size });
   });
-  c.on('data', d => { if (d && d.t === 'hello' && d.color) { st.color = d.color; buildSwatches(); } });
+  c.on('data', onScreenMsg);
   c.on('close', () => lost('Rozłączono. Ponawiam…'));
   c.on('error', () => lost('Błąd połączenia. Ponawiam…'));
 }
@@ -248,13 +273,19 @@ function openConn() {
 /* ---------- send loop ~60/s ---------- */
 function tick() {
   const p = Math.max(st.keyP, st.touchP);
-  const a = aim();
-  if (a) {
-    st.ax = a.x; st.ay = a.y;
-    $('aimDot').style.left = (50 + Math.max(-1.1, Math.min(1.1, a.x)) * 45) + '%';
-    $('aimDot').style.top = (50 + Math.max(-1.1, Math.min(1.1, a.y)) * 45) + '%';
-    send({ t: 's', x: +a.x.toFixed(4), y: +a.y.toFixed(4), p: +p.toFixed(3) });
+  const uv = rawUV();
+  if (uv) {
+    const R = +$('range').value * Math.PI / 180, RV = Math.atan(Math.tan(R) * 9 / 16);
+    const ax = Math.max(-1.1, Math.min(1.1, uv.u / Math.tan(R))), ay = Math.max(-1.1, Math.min(1.1, -uv.v / Math.tan(RV)));
+    $('aimDot').style.left = (50 + ax * 45) + '%';
+    $('aimDot').style.top = (50 + ay * 45) + '%';
+    send({ t: 's', u: +uv.u.toFixed(5), v: +uv.v.toFixed(5), r: +$('range').value, p: +p.toFixed(3) });
   }
+  // w trybie kalibracji naciśnięcie spustu zapisuje punkt (raz na jedno naciśnięcie)
+  if (st.calMode) {
+    if (p > 0.5 && !st.calLatch) { st.calLatch = true; send({ t: 'cal-pt' }); clickLocal(); }
+    else if (p < 0.2) st.calLatch = false;
+  } else st.calLatch = p > 0.2;
   $('fill').style.height = (p * 100) + '%';
   $('pval').textContent = 'nacisk ' + Math.round(p * 100) + '%' + (st.keyP > 0 ? ' (klawisze)' : '');
   requestAnimationFrame(tick);
