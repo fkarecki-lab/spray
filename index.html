@@ -58,7 +58,7 @@
   <h2>Natrysk</h2>
   <div class="row"><label class="sl" for="nozzle">Grubość bazowa</label><input type="range" id="nozzle" min="8" max="140" value="40"><span class="val" id="nozzleV"></span></div>
   <div class="row"><label class="sl" for="dens">Gęstość farby</label><input type="range" id="dens" min="10" max="100" value="65"><span class="val" id="densV"></span></div>
-  <div class="row"><label class="sl" for="smooth">Wygładzanie</label><input type="range" id="smooth" min="0" max="90" value="40"><span class="val" id="smoothV"></span></div>
+  <div class="row"><label class="sl" for="smooth">Wygładzanie</label><input type="range" id="smooth" min="0" max="95" value="70"><span class="val" id="smoothV"></span></div>
   <div class="row"><label><input type="checkbox" id="drips" checked> Zacieki</label><label><input type="checkbox" id="snd" checked> Dźwięk</label><label><input type="checkbox" id="cursor" checked> Celowniki</label></div>
   <div class="row"><label class="sl" for="bg">Tło ściany</label>
     <select id="bg"><option value="#000000">czarne (rzutnik)</option><option value="#2a2a2c">ciemny beton</option><option value="#ececec">jasna ściana</option></select>
@@ -270,6 +270,7 @@ function onData(c, d) {
     if (!H) { sendTo(c, { t: 'cal-fail' }); status(`${c.label}: kalibracja nieudana, spróbuj ponownie.`); return; }
     c.H = H; renderCans(); sendTo(c, { t: 'cal-done' }); status(`${c.label} skalibrowana. Maluj!`);
   } else if (d.t === 'cal-cancel') { c.cal = null; status(`${c.label}: kalibracja przerwana.`); }
+  else if (d.t === 'cal-reset') { c.cal = null; c.H = null; c.off = { x: 0, y: 0 }; renderCans(); }
 }
 
 /* ---------- painting ---------- */
@@ -316,9 +317,14 @@ function stepCan(c, now, dt) {
   const fresh = now - c.seen < 400;
   if (c.cal) { c.spraying = false; c.last = null; c.q = 0; c.x = null; return 0; }
   if (c.tx == null || !fresh) { c.spraying = false; c.last = null; c.q = 0; return 0; }
-  const s = +$('smooth').value / 100;
+  // wygładzanie adaptacyjne: mocne przy powolnym ruchu (drżenie ręki), słabe przy szybkim (brak opóźnienia)
+  const sMax = +$('smooth').value / 100;
   if (c.x == null) { c.x = c.tx; c.y = c.ty; }
-  else { c.x = c.x * s + c.tx * (1 - s); c.y = c.y * s + c.ty * (1 - s); }
+  else {
+    const dn = Math.hypot(c.tx - c.x, c.ty - c.y) / Math.max(wall.width, wall.height);
+    const s = sMax * Math.max(0.15, 1 - dn * 20);
+    c.x = c.x * s + c.tx * (1 - s); c.y = c.y * s + c.ty * (1 - s);
+  }
 
   // nacisk: martwa strefa, potem krzywa
   const q = c.pRaw <= DEAD ? 0 : (c.pRaw - DEAD) / (1 - DEAD);

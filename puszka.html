@@ -61,7 +61,13 @@
     <div class="row">
       <button id="undoBtn">Cofnij</button><button id="clearBtn">Wyczyść</button>
     </div>
+    <div class="row"><label class="rng">Celuj
+      <select id="aimSel" style="flex:1;font-size:15px;padding:8px;border-radius:10px;background:#2c2c33;color:#fff;border:1px solid #45454f">
+        <option value="top">górną krawędzią (jak pilot)</option>
+        <option value="back">tyłem telefonu (aparatem)</option>
+      </select></label></div>
     <div class="row"><label class="rng">Zasięg <input type="range" id="range" min="8" max="45" value="20"><span id="rangeV">20°</span></label></div>
+    <div class="hint" id="diag"></div>
     <div class="hint">Klawisze 0–9 z podłączonej płytki lub klawiatury ustawiają siłę nacisku (0 = puszczone, 9 = do końca). „Zasięg” to kąt obrotu od środka do krawędzi obrazu i działa tylko bez kalibracji. „Kalibruj 4 rogi” dopasowuje ruch dokładnie do obrazu z miejsca, w którym stoisz.</div>
   </div>
 
@@ -78,10 +84,15 @@ const st = { ori: null, ref: null, touchP: 0, keyP: 0, size: 1, color: COLORS[0]
 function status(m, ok) { $('st').textContent = m; $('dot').classList.toggle('on', !!ok); }
 
 /* ---------- orientation -> aim ---------- */
-// Kierunek "z tyłu telefonu" (tam patrzy aparat i dysza) w układzie świata (x wschód, y północ, z góra).
+// Kierunek celowania w układzie świata (x wschód, y północ, z góra).
+// 'top'  = górna krawędź telefonu (jak pilot) – domyślnie, bez "martwego punktu" czujników.
+// 'back' = tył telefonu (tam patrzy aparat), telefon trzymany pionowo.
+let aimMode = 'top';
+try { aimMode = localStorage.getItem('spray-aim') || 'top'; } catch (e) {}
 function forward(o) {
   const d = Math.PI / 180, a = o.a * d, b = o.b * d, g = o.g * d;
   const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+  if (aimMode === 'top') return { x: -sa * cb, y: ca * cb, z: sb };
   return { x: -(ca * sg + sa * sb * cg), y: -(sa * sg - ca * sb * cg), z: -(cb * cg) };
 }
 function headElev(o) {
@@ -218,6 +229,14 @@ function onScreenMsg(d) {
   else if (d.t === 'cal-cancel') hideCal();
 }
 $('range').oninput = () => { $('rangeV').textContent = $('range').value + '°'; };
+$('aimSel').value = aimMode;
+$('aimSel').onchange = () => {
+  aimMode = $('aimSel').value; try { localStorage.setItem('spray-aim', aimMode); } catch (e) {}
+  st.ref = null;
+  if (st.calibrated) { st.calibrated = false; send({ t: 'cal-reset' }); }
+  status('Zmieniono sposób celowania. Wyceluj w środek i stuknij „Wyśrodkuj” albo skalibruj od nowa.', st.conn && st.conn.open);
+  $('aimSel').blur();
+};
 
 /* ---------- connection ---------- */
 function send(m) { try { if (st.conn && st.conn.open) st.conn.send(m); } catch (e) {} }
@@ -286,6 +305,10 @@ function tick() {
     if (p > 0.5 && !st.calLatch) { st.calLatch = true; send({ t: 'cal-pt' }); clickLocal(); }
     else if (p < 0.2) st.calLatch = false;
   } else st.calLatch = p > 0.2;
+  if (st.ori) {
+    const he = headElev(st.ori), r = (x) => Math.round(x);
+    $('diag').textContent = `czujniki α ${r(st.ori.a)}° β ${r(st.ori.b)}° γ ${r(st.ori.g)}° · kierunek ${r(he.h * 57.3)}° / ${r(he.e * 57.3)}° · ${aimMode === 'top' ? 'pilot' : 'aparat'}${st.calibrated ? ' · skalibrowano' : ''}`;
+  }
   $('fill').style.height = (p * 100) + '%';
   $('pval').textContent = 'nacisk ' + Math.round(p * 100) + '%' + (st.keyP > 0 ? ' (klawisze)' : '');
   requestAnimationFrame(tick);
