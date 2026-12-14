@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wirtualny spray – ekran</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  canvas#wall, canvas#ov { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  canvas#ov { cursor: crosshair; touch-action: none; }
+  #panel {
+    position: fixed; top: 12px; left: 12px; width: 330px; max-height: calc(100vh - 24px); overflow-y: auto;
+    background: rgba(20,20,24,0.93); color: #eee; border: 1px solid #333; border-radius: 10px;
+    padding: 12px 14px; font-size: 13px; line-height: 1.4; box-sizing: border-box; z-index: 10;
+  }
+  #panel.hidden { display: none; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #9a9aa5; margin: 14px 0 6px; }
+  button, select { font: inherit; background: #2c2c33; color: #eee; border: 1px solid #45454f; border-radius: 6px; padding: 5px 9px; cursor: pointer; }
+  button:hover { background: #3a3a44; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 5px 0; flex-wrap: wrap; }
+  .row label.sl { width: 110px; color: #c8c8d0; }
+  .row input[type=range] { flex: 1; min-width: 90px; }
+  .row .val { width: 40px; text-align: right; color: #9a9aa5; font-variant-numeric: tabular-nums; }
+  #pair { display: flex; gap: 12px; align-items: center; }
+  #qr { background: #fff; padding: 6px; border-radius: 6px; width: 120px; height: 120px; flex: none; }
+  #qr img, #qr canvas { width: 120px !important; height: 120px !important; }
+  #code { font-size: 22px; font-weight: 700; letter-spacing: .12em; color: #ffd60a; }
+  #link { word-break: break-all; color: #9ad; font-size: 11px; }
+  #status { margin-top: 8px; padding: 6px 8px; background: #111; border-radius: 6px; color: #ffd60a; min-height: 18px; }
+  .can { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .can .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+  .can .bar { flex: 1; height: 8px; background: #222; border-radius: 4px; overflow: hidden; }
+  .can .bar i { display: block; height: 100%; width: 0; background: #34c759; }
+  .keys { color: #9a9aa5; font-size: 12px; }
+  .keys b { color: #ddd; }
+</style>
+</head>
+<body>
+<canvas id="wall"></canvas>
+<canvas id="ov"></canvas>
+
+<div id="panel">
+  <h1>Wirtualny spray: ekran</h1>
+  <div id="pair">
+    <div id="qr"></div>
+    <div>
+      Zeskanuj kod aparatem iPhone'a.<br>
+      Kod puszki:<br><span id="code">…</span><br>
+      <span id="link"></span>
+    </div>
+  </div>
+  <div id="status">Łączenie z serwerem parowania…</div>
+
+  <h2>Puszki</h2>
+  <div id="cans"><span class="keys">Brak połączonych puszek. Bez telefonu możesz malować myszką.</span></div>
+
+  <h2>Natrysk</h2>
+  <div class="row"><label class="sl" for="nozzle">Grubość bazowa</label><input type="range" id="nozzle" min="8" max="140" value="40"><span class="val" id="nozzleV"></span></div>
+  <div class="row"><label class="sl" for="dens">Gęstość farby</label><input type="range" id="dens" min="10" max="100" value="65"><span class="val" id="densV"></span></div>
+  <div class="row"><label class="sl" for="smooth">Wygładzanie</label><input type="range" id="smooth" min="0" max="90" value="40"><span class="val" id="smoothV"></span></div>
+  <div class="row"><label><input type="checkbox" id="drips" checked> Zacieki</label><label><input type="checkbox" id="snd" checked> Dźwięk</label><label><input type="checkbox" id="cursor" checked> Celowniki</label></div>
+  <div class="row"><label class="sl" for="bg">Tło ściany</label>
+    <select id="bg"><option value="#000000">czarne (rzutnik)</option><option value="#2a2a2c">ciemny beton</option><option value="#ececec">jasna ściana</option></select>
+  </div>
+
+  <h2>Akcje</h2>
+  <div class="row">
+    <button id="undoBtn">Cofnij (Z)</button>
+    <button id="clearBtn">Wyczyść (C)</button>
+    <button id="saveBtn">Zapisz PNG (S)</button>
+    <button id="fsBtn">Pełny ekran (F)</button>
+    <button id="hideBtn">Ukryj panel (H)</button>
+  </div>
+  <p class="keys">Na telefonie: <b>Wyśrodkuj</b>, celując w środek obrazu. Nacisk: spust na ekranie telefonu albo klawisze <b>0–9</b> z płytki lub klawiatury.</p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const wall = $('wall'), wctx = wall.getContext('2d');
+const ov = $('ov'), octx = ov.getContext('2d');
+const COLORS = ['#ff3b30', '#ffd60a', '#32d2ff', '#34c759', '#bf5af2', '#ff9500', '#0a84ff', '#ffffff'];
+const DEAD = 0.12; // martwa strefa nacisku (jak zawór w prawdziwej puszce)
+
+const st = { bg: '#000000', undo: [], drips: [], cans: new Map(), lastT: performance.now(), mouse: null, canCount: 0, phoneCount: 0 };
+
+/* ---------- UI ---------- */
+function status(m) { $('status').textContent = m; }
+function bindVal(id, fmt) {
+  const el = $(id), out = $(id + 'V');
+  const upd = () => { if (out) out.textContent = fmt ? fmt(+el.value) : el.value; };
+  el.addEventListener('input', upd); el.addEventListener('change', () => el.blur()); upd();
+}
+bindVal('nozzle'); bindVal('dens', v => v + '%'); bindVal('smooth', v => v + '%');
+['drips', 'snd', 'cursor'].forEach(id => $(id).addEventListener('change', e => e.target.blur()));
+
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/* ---------- canvas ---------- */
+function fitCanvases() {
+  const old = document.createElement('canvas'); old.width = wall.width; old.height = wall.height;
+  if (wall.width) old.getContext('2d').drawImage(wall, 0, 0);
+  wall.width = ov.width = innerWidth; wall.height = ov.height = innerHeight;
+  wctx.fillStyle = st.bg; wctx.fillRect(0, 0, wall.width, wall.height);
+  if (old.width) wctx.drawImage(old, 0, 0, wall.width, wall.height);
+}
+addEventListener('resize', fitCanvases); fitCanvases();
+
+function snapshot() {
+  const c = document.createElement('canvas'); c.width = wall.width; c.height = wall.height;
+  c.getContext('2d').drawImage(wall, 0, 0); st.undo.push(c); if (st.undo.length > 15) st.undo.shift();
+}
+function undo() {
+  const c = st.undo.pop(); if (!c) return; st.drips = [];
+  wctx.fillStyle = st.bg; wctx.fillRect(0, 0, wall.width, wall.height); wctx.drawImage(c, 0, 0, wall.width, wall.height);
+}
+function clearWall() { snapshot(); st.drips = []; wctx.fillStyle = st.bg; wctx.fillRect(0, 0, wall.width, wall.height); }
+function savePng() {
+  const a = document.createElement('a'), d = new Date(), p = n => String(n).padStart(2, '0');
+  a.download = `graffiti-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.png`;
+  a.href = wall.toDataURL('image/png'); a.click();
+}
+function toggleFs() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+$('undoBtn').onclick = undo; $('clearBtn').onclick = clearWall; $('saveBtn').onclick = savePng;
+$('fsBtn').onclick = toggleFs; $('hideBtn').onclick = () => $('panel').classList.add('hidden');
+$('bg').onchange = e => { st.bg = e.target.value; clearWall(); e.target.blur(); };
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT') return;
+  const k = e.key.toLowerCase(); if (e.repeat) return;
+  if (k === 'z') undo(); else if (k === 'c') clearWall(); else if (k === 's') { e.preventDefault(); savePng(); }
+  else if (k === 'f') toggleFs(); else if (k === 'h') $('panel').classList.toggle('hidden');
+});
+
+/* ---------- sound: hiss + rattle ---------- */
+let ac = null, hissGain = null, hissBp = null, noiseBuf = null;
+function initAudio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  try {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    const len = ac.sampleRate * 2; noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+    const ch = noiseBuf.getChannelData(0); for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+    const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+    hissBp = ac.createBiquadFilter(); hissBp.type = 'bandpass'; hissBp.frequency.value = 3500; hissBp.Q.value = 0.6;
+    hissGain = ac.createGain(); hissGain.gain.value = 0;
+    src.connect(hissBp).connect(hissGain).connect(ac.destination); src.start();
+  } catch (e) { ac = null; }
+}
+addEventListener('pointerdown', initAudio); addEventListener('keydown', initAudio);
+function setHiss(q) {
+  if (!hissGain) return;
+  const on = $('snd').checked && q > 0;
+  hissGain.gain.setTargetAtTime(on ? 0.05 + 0.11 * q : 0, ac.currentTime, 0.03);
+  hissBp.frequency.setTargetAtTime(2600 + 2600 * q, ac.currentTime, 0.05);
+}
+function rattle() {
+  if (!ac || !$('snd').checked) return;
+  const t = ac.currentTime;
+  for (let i = 0; i < 2; i++) {
+    const s = ac.createBufferSource(); s.buffer = noiseBuf;
+    const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 2500;
+    const g = ac.createGain(); const t0 = t + i * 0.07;
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.35, t0 + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.05);
+    s.connect(f).connect(g).connect(ac.destination); s.start(t0, Math.random(), 0.06);
+  }
+}
+
+/* ---------- cans (phones, mouse) ---------- */
+function newCan(id, label) {
+  const c = {
+    id, label, color: COLORS[st.canCount % COLORS.length], size: 1,
+    tx: null, ty: null, x: null, y: null, pRaw: 0, q: 0, prevQ: 0, prevQT: 0,
+    last: null, spraying: false, dwellAnchor: null, dwellT: 0, seen: 0, conn: null,
+  };
+  st.canCount++; st.cans.set(id, c); renderCans(); return c;
+}
+function removeCan(id) { st.cans.delete(id); renderCans(); }
+function renderCans() {
+  const box = $('cans'); const list = [...st.cans.values()].filter(c => c.id !== 'mysz');
+  if (!list.length) { box.innerHTML = '<span class="keys">Brak połączonych puszek. Bez telefonu możesz malować myszką.</span>'; return; }
+  box.innerHTML = '';
+  list.forEach(c => {
+    const d = document.createElement('div'); d.className = 'can';
+    d.innerHTML = `<span class="dot" style="background:${c.color}"></span><span>${c.label}</span><span class="bar"><i id="bar-${c.id}"></i></span>`;
+    box.appendChild(d);
+  });
+}
+
+function onData(c, d) {
+  if (!d || typeof d !== 'object') return;
+  c.seen = performance.now();
+  if (d.t === 's') {
+    const ax = Math.max(-1.3, Math.min(1.3, +d.x || 0)), ay = Math.max(-1.3, Math.min(1.3, +d.y || 0));
+    c.tx = (0.5 + ax * 0.5) * wall.width; c.ty = (0.5 + ay * 0.5) * wall.height;
+    c.pRaw = Math.max(0, Math.min(1, +d.p || 0));
+  } else if (d.t === 'color' && /^#[0-9a-f]{6}$/i.test(d.v)) { c.color = d.v; renderCans(); }
+  else if (d.t === 'size') c.size = Math.max(0.3, Math.min(3, +d.v || 1));
+  else if (d.t === 'undo') undo();
+  else if (d.t === 'clear') clearWall();
+  else if (d.t === 'shake') rattle();
+}
+
+/* ---------- painting ---------- */
+function sprayDot(x, y, r, color, a, sputter) {
+  const g = wctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, rgba(color, 0.16 * a)); g.addColorStop(0.6, rgba(color, 0.07 * a)); g.addColorStop(1, rgba(color, 0));
+  if (!sputter || Math.random() < 0.35) { wctx.fillStyle = g; wctx.beginPath(); wctx.arc(x, y, r, 0, Math.PI * 2); wctx.fill(); }
+  wctx.fillStyle = rgba(color, 0.6 * Math.max(0.35, a));
+  let n = Math.min(70, Math.max(6, r * 1.1)) | 0; if (sputter) n = (n * 0.35) | 0;
+  for (let i = 0; i < n; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rr = Math.min(r * 1.1, r * 0.38 * Math.sqrt(-2 * Math.log(Math.random() + 1e-9)));
+    const s = Math.random() < 0.85 ? 1 : 2;
+    wctx.fillRect(x + Math.cos(ang) * rr, y + Math.sin(ang) * rr, s, s);
+  }
+  if (sputter && Math.random() < 0.5) { // "plucie" przy lekkim nacisku: większe krople
+    const ang = Math.random() * Math.PI * 2, rr = Math.random() * r * 0.8, dr = 1.2 + Math.random() * 2.2;
+    wctx.beginPath(); wctx.arc(x + Math.cos(ang) * rr, y + Math.sin(ang) * rr, dr, 0, Math.PI * 2); wctx.fill();
+  }
+}
+function spit(x, y, r, color) {
+  wctx.fillStyle = rgba(color, 0.75);
+  for (let i = 0; i < 6; i++) {
+    const ang = Math.random() * Math.PI * 2, rr = Math.random() * r * 0.7, dr = 1.5 + Math.random() * 3;
+    wctx.beginPath(); wctx.arc(x + Math.cos(ang) * rr, y + Math.sin(ang) * rr, dr, 0, Math.PI * 2); wctx.fill();
+  }
+}
+function updateDrips(dt) {
+  wctx.lineCap = 'round';
+  st.drips = st.drips.filter(d => {
+    const dy = Math.min(d.left, d.v * dt);
+    wctx.strokeStyle = rgba(d.color, 0.6); wctx.lineWidth = d.w;
+    wctx.beginPath(); wctx.moveTo(d.x, d.y); wctx.lineTo(d.x, d.y + dy); wctx.stroke();
+    d.y += dy; d.left -= dy; d.v *= 0.992; d.w = Math.max(1, d.w * 0.997);
+    if (d.left <= 0.5 || d.v < 4) {
+      wctx.fillStyle = rgba(d.color, 0.6); wctx.beginPath(); wctx.arc(d.x, d.y, d.w * 0.9, 0, Math.PI * 2); wctx.fill();
+      return false;
+    }
+    return true;
+  });
+}
+
+function stepCan(c, now, dt) {
+  const fresh = now - c.seen < 400;
+  if (c.tx == null || !fresh) { c.spraying = false; c.last = null; c.q = 0; return 0; }
+  const s = +$('smooth').value / 100;
+  if (c.x == null) { c.x = c.tx; c.y = c.ty; }
+  else { c.x = c.x * s + c.tx * (1 - s); c.y = c.y * s + c.ty * (1 - s); }
+
+  // nacisk: martwa strefa, potem krzywa
+  const q = c.pRaw <= DEAD ? 0 : (c.pRaw - DEAD) / (1 - DEAD);
+  c.q = c.q * 0.5 + q * 0.5;
+  if (c.q < 0.02) c.q = 0;
+  const bar = document.getElementById('bar-' + c.id); if (bar) bar.style.width = (c.pRaw * 100) + '%';
+
+  if (c.q > 0) {
+    const r = +$('nozzle').value * c.size * (0.55 + 0.65 * c.q);
+    const a = (+$('dens').value / 100) * (0.25 + 0.75 * Math.pow(c.q, 1.3));
+    const sputter = c.q < 0.35;
+    const cur = { x: c.x, y: c.y };
+    if (!c.spraying) { snapshot(); c.spraying = true; c.last = null; c.dwellAnchor = { ...cur }; c.dwellT = 0; }
+    if (q - c.prevQ > 0.45 && now - c.prevQT < 150) spit(cur.x, cur.y, r, c.color); // szybkie dociśnięcie
+    if (c.last) {
+      const dx = cur.x - c.last.x, dy = cur.y - c.last.y, dist = Math.hypot(dx, dy);
+      const step = Math.max(1, r * 0.22), n = Math.max(1, Math.ceil(dist / step));
+      for (let i = 1; i <= n; i++) sprayDot(c.last.x + dx * i / n, c.last.y + dy * i / n, r, c.color, a, sputter);
+    } else sprayDot(cur.x, cur.y, r, c.color, a, sputter);
+    c.last = cur;
+    if (Math.hypot(cur.x - c.dwellAnchor.x, cur.y - c.dwellAnchor.y) < r * 0.35) {
+      c.dwellT += dt * (0.4 + c.q);
+      if (c.dwellT > 1.0 && $('drips').checked && st.drips.length < 60) {
+        st.drips.push({ x: cur.x + (Math.random() - 0.5) * r * 0.6, y: cur.y + r * 0.25, w: Math.max(1.5, r * 0.07),
+          v: 25 + Math.random() * 35, left: 40 + Math.random() * 150, color: c.color });
+        c.dwellT = 0.45;
+      }
+    } else { c.dwellAnchor = { ...cur }; c.dwellT = 0; }
+  } else { c.spraying = false; c.last = null; }
+  if (Math.abs(q - c.prevQ) > 0.01) { c.prevQ = q; c.prevQT = now; }
+  return c.q;
+}
+
+function drawOverlay() {
+  octx.clearRect(0, 0, ov.width, ov.height);
+  if (!$('cursor').checked) return;
+  const now = performance.now();
+  st.cans.forEach(c => {
+    if (c.x == null || now - c.seen > 400 || c.id === 'mysz') return;
+    octx.strokeStyle = rgba(c.color, 0.7); octx.lineWidth = 1.5;
+    const r = +$('nozzle').value * c.size * 0.6;
+    octx.beginPath(); octx.arc(c.x, c.y, Math.max(6, r), 0, Math.PI * 2); octx.stroke();
+    octx.beginPath(); octx.moveTo(c.x - 4, c.y); octx.lineTo(c.x + 4, c.y); octx.moveTo(c.x, c.y - 4); octx.lineTo(c.x, c.y + 4); octx.stroke();
+  });
+}
+
+/* ---------- mouse test ---------- */
+ov.addEventListener('pointerdown', e => {
+  const c = st.cans.get('mysz') || newCan('mysz', 'Mysz');
+  c.tx = e.clientX; c.ty = e.clientY; c.pRaw = 1; c.seen = performance.now(); ov.setPointerCapture(e.pointerId);
+  st.mouse = c;
+});
+ov.addEventListener('pointermove', e => { if (st.mouse) { st.mouse.tx = e.clientX; st.mouse.ty = e.clientY; st.mouse.seen = performance.now(); } });
+const mouseUp = () => { if (st.mouse) { st.mouse.pRaw = 0; st.mouse = null; } };
+ov.addEventListener('pointerup', mouseUp); ov.addEventListener('pointercancel', mouseUp);
+
+/* ---------- main loop ---------- */
+function loop(now) {
+  const dt = Math.min(0.1, (now - st.lastT) / 1000); st.lastT = now;
+  if (st.mouse) st.mouse.seen = now;
+  let maxQ = 0;
+  st.cans.forEach(c => { maxQ = Math.max(maxQ, stepCan(c, now, dt)); });
+  setHiss(maxQ);
+  updateDrips(dt);
+  drawOverlay();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* ---------- pairing (PeerJS) ---------- */
+function randCode(n) {
+  const a = 'abcdefghjkmnpqrstuvwxyz23456789'; let s = '';
+  const r = crypto.getRandomValues(new Uint32Array(n));
+  for (let i = 0; i < n; i++) s += a[r[i] % a.length];
+  return s;
+}
+let peer = null;
+function startPeer() {
+  if (typeof Peer === 'undefined') {
+    status('Nie udało się wczytać biblioteki połączeń. Sprawdź internet i odśwież stronę. Myszką możesz malować dalej.');
+    $('code').textContent = '—'; return;
+  }
+  const code = randCode(5);
+  peer = new Peer('spray-' + code, Object.assign({ debug: 1 }, window.SPRAY_PEER_OPTS || {}));
+  peer.on('open', () => {
+    $('code').textContent = code.toUpperCase();
+    const url = new URL('puszka.html', location.href); url.searchParams.set('kod', code);
+    $('link').textContent = url.href;
+    $('qr').innerHTML = '';
+    if (typeof QRCode !== 'undefined') new QRCode($('qr'), { text: url.href, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
+    status(location.protocol === 'file:'
+      ? 'Uwaga: strona otwarta z pliku. Telefon nie otworzy linku z kodu QR. Opublikuj obie strony (np. GitHub Pages) albo wpisz kod ręcznie na stronie puszki.'
+      : 'Gotowe. Zeskanuj kod QR telefonem.');
+  });
+  peer.on('connection', conn => {
+    conn.on('open', () => {
+      st.phoneCount++;
+      const c = newCan(conn.peer, 'Puszka ' + st.phoneCount);
+      c.conn = conn; c.seen = performance.now();
+      try { conn.send({ t: 'hello', color: c.color, n: c.label }); } catch (e) {}
+      renderCans();
+      status(`Połączono: ${c.label}. Na telefonie wyceluj w środek obrazu i stuknij „Wyśrodkuj”.`);
+      initAudio();
+    });
+    conn.on('data', d => { const c = st.cans.get(conn.peer); if (c) onData(c, d); });
+    const gone = () => { const c = st.cans.get(conn.peer); if (c) { status(`${c.label} rozłączona.`); removeCan(conn.peer); } };
+    conn.on('close', gone); conn.on('error', gone);
+  });
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') { peer.destroy(); startPeer(); return; }
+    status('Problem z połączeniem (' + e.type + '). Odśwież stronę, jeśli nie minie.');
+  });
+  peer.on('disconnected', () => { setTimeout(() => { try { if (!peer.destroyed) peer.reconnect(); } catch (e) {} }, 1500); });
+}
+startPeer();
+</script>
+</body>
+</html>
